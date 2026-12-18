@@ -1,6 +1,4 @@
-
 from pydantic import BaseModel, Field, ConfigDict
-
 
 
 class ApplicantDetails(BaseModel):
@@ -26,3 +24,21 @@ class LoanApplicationResponse(BaseModel):
     loan_amount: float
     tenure_months: int
     status: str
+
+
+class LoanApplicationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    applicant_name: str = Field(min_length=3, max_length=50)
+    loan_amount: float = Field(gt=0)
+    tenure_months: int = Field(ge=1, le=360)
+    status: str = Field(min_length=3)
+
+
+class LoanApplicationPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    applicant_name: str | None = Field(default=None, min_length=3, max_length=50)
+    loan_amount: float | None = Field(default=None, gt=0)
+    tenure_months: int | None = Field(default=None, ge=1, le=360)
+    status: str | None = Field(default=None, min_length=3)
