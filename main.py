@@ -1,4 +1,9 @@
-from fastapi import FastAPI
+
+from fastapi import FastAPI, Depends
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+
+from database import get_db
 
 from routers.applications import router as application_router
 from routers.customers import router as customer_router
@@ -23,4 +28,18 @@ app.include_router(customer_router)
 def home():
     return {
         "message": "Welcome to Bank Loan Application API"
+    }
+
+
+# Database connection check
+@app.get("/db-check")
+def database_check(db: Session = Depends(get_db)):
+
+    result = db.execute(text("SELECT version()"))
+
+    database_version = result.scalar()
+
+    return {
+        "message": "Database connected successfully!",
+        "database_version": database_version
     }
