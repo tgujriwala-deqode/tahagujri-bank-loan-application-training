@@ -1,5 +1,6 @@
 from fastapi import (
     APIRouter,
+    Depends,
     HTTPException,
     status,
     Header,
@@ -7,16 +8,17 @@ from fastapi import (
     Query
 )
 from fastapi.responses import Response
+from sqlalchemy.orm import Session, joinedload
 
+from database import get_db
+from models import Applicant, LoanApplication
 from schemas import (
     LoanApplicationCreate,
-    LoanApplicationResponse,
+    LoanApplicationOut,
     LoanApplicationUpdate,
-    LoanApplicationPatch
+    LoanApplicationPatch,
+    LoanStatus
 )
-
-from storage import loan_applications
-
 
 router = APIRouter(
     prefix="/applications",
@@ -24,26 +26,105 @@ router = APIRouter(
 )
 
 
-# GET - Retrieve all applications
-@router.get("/", response_model=list[LoanApplicationResponse])
-def get_all_applications():
-    return loan_applications
+# GET all loan applications
+@router.get("/", response_model=list[LoanApplicationOut])
+def get_all_applications(db: Session = Depends(get_db)):
+    applications = (
+        db.query(LoanApplication)
+        .options(joinedload(LoanApplication.applicant))
+        .all()
+    )
 
-@router.get("/search")
-def search_applications(status_filter: str = Query(default="pending", alias="status")):
+    return applications
 
-    results = [
-        application
-        for application in loan_applications
-        if application["status"].lower() == status_filter.lower()
-    ]
 
-    return {
-        "status": status_filter,
-        "total": len(results),
-        "applications": results
-    }
+# GET loan applications by status
+@router.get("/search", response_model=list[LoanApplicationOut])
+def search_applications(
+    status_filter: LoanStatus = Query(..., alias="status"),
+    db: Session = Depends(get_db)
+):
+    applications = (
+        db.query(LoanApplication)
+        .options(joinedload(LoanApplication.applicant))
+        .filter(LoanApplication.status == status_filter)
+        .all()
+    )
 
+    return applications
+
+
+# GET loan application by ID
+@router.get("/{application_id}", response_model=LoanApplicationOut)
+def get_application(
+    application_id: int,
+    db: Session = Depends(get_db)
+):
+    application = (
+        db.query(LoanApplication)
+        .options(joinedload(LoanApplication.applicant))
+        .filter(LoanApplication.application_id == application_id)
+        .first()
+    )
+
+    if application is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Loan application not found"
+        )
+
+    return application
+
+# POST - Create a new loan application
+# POST - Create a loan application for an existing customer
+@router.post(
+    "/",
+    response_model=LoanApplicationOut,
+    status_code=status.HTTP_201_CREATED
+)
+def create_application(
+    application: LoanApplicationCreate,
+    db: Session = Depends(get_db)
+):
+    # Step 1: Check whether the customer exists
+    applicant = db.query(Applicant).filter(
+        Applicant.id == application.applicant_id
+    ).first()
+
+    if applicant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer not found"
+        )
+
+    try:
+        # Step 2: Create loan application
+        new_application = LoanApplication(
+            applicant_id=applicant.id,
+            loan_amount=application.loan_amount,
+            tenure_months=application.tenure_months,
+            loan_purpose=application.loan_purpose,
+            status="Pending"
+        )
+
+        # Step 3: Add loan application to database session
+        db.add(new_application)
+
+        # Step 4: Commit transaction
+        db.commit()
+
+        # Step 5: Refresh database-generated values
+        db.refresh(new_application)
+
+        return new_application
+
+    except Exception:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create loan application"
+        )
 
 # Read request headers
 @router.get("/client-info")
@@ -53,6 +134,7 @@ def get_client_info(
     return {
         "user_agent": user_agent
     }
+
 
 # Set cookies
 @router.get("/set-cookie")
@@ -69,12 +151,12 @@ def set_cookie(response: Response):
         "message": "Cookie set successfully"
     }
 
+
 # Read cookies
 @router.get("/read-cookie")
 def read_cookie(
     user_role: str | None = Cookie(default=None)
 ):
-
     return {
         "user_role": user_role
     }
@@ -92,134 +174,131 @@ def response_info(response: Response):
     }
 
 
-# GET - Retrieve application by ID
-@router.get(
-    "/{application_id}",
-    response_model=LoanApplicationResponse
-)
-def get_application(application_id: int):
-
-    for application in loan_applications:
-        if application["application_id"] == application_id:
-            return application
-
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Loan application with ID {application_id} not found"
-    )
-
-
-
-
-# POST - Create a new application
-@router.post(
-    "/",
-    response_model=LoanApplicationResponse,
-    status_code=status.HTTP_201_CREATED
-)
-def create_application(application: LoanApplicationCreate):
-
-    application_id = max(
-        (item["application_id"] for item in loan_applications),
-        default=100
-    ) + 1
-
-    new_application = {
-        "application_id": application_id,
-        "applicant_name": application.applicant.name,
-        "loan_amount": application.loan_amount,
-        "tenure_months": application.tenure_months,
-        "status": "Pending",
-        "internal_notes": "Application received successfully"
-    }
-
-    loan_applications.append(new_application)
-
-    return new_application
-
-
-# PUT - Completely replace an application
-@router.put(
-    "/{application_id}",
-    response_model=LoanApplicationResponse
-)
+# PUT - Update complete loan application
+@router.put("/{application_id}", response_model=LoanApplicationOut)
 def update_application(
     application_id: int,
-    updated_data: LoanApplicationUpdate
+    application_data: LoanApplicationUpdate,
+    db: Session = Depends(get_db)
 ):
-
-    for index, application in enumerate(loan_applications):
-
-        if application["application_id"] == application_id:
-
-            updated_application = {
-                "application_id": application_id,
-                **updated_data.model_dump(),
-                "internal_notes": application.get("internal_notes")
-            }
-
-            loan_applications[index] = updated_application
-
-            return updated_application
-
-    raise HTTPException(
-        status_code=404,
-        detail=f"Loan application with ID {application_id} not found"
+    application = (
+        db.query(LoanApplication)
+        .options(joinedload(LoanApplication.applicant))
+        .filter(LoanApplication.application_id == application_id)
+        .first()
     )
 
+    if application is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Loan application not found"
+        )
 
-# PATCH - Partially update an application
-@router.patch(
-    "/{application_id}",
-    response_model=LoanApplicationResponse
-)
+    application.loan_amount = application_data.loan_amount
+    application.tenure_months = application_data.tenure_months
+    application.loan_purpose = application_data.loan_purpose
+    application.status = application_data.status
+
+    try:
+        db.commit()
+        db.refresh(application)
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update loan application"
+        )
+
+    return application
+
+
+
+# PATCH - Partially update loan application
+@router.patch("/{application_id}", response_model=LoanApplicationOut)
 def patch_application(
     application_id: int,
-    updated_data: LoanApplicationPatch
+    application_data: LoanApplicationPatch,
+    db: Session = Depends(get_db)
 ):
-
-    for application in loan_applications:
-
-        if application["application_id"] == application_id:
-
-            updates = updated_data.model_dump(
-                exclude_unset=True,
-                exclude_none=True
-            )
-
-            if not updates:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Please provide at least one field to update"
-                )
-
-            application.update(updates)
-
-            return application
-
-    raise HTTPException(
-        status_code=404,
-        detail=f"Loan application with ID {application_id} not found"
+    application = (
+        db.query(LoanApplication)
+        .options(joinedload(LoanApplication.applicant))
+        .filter(LoanApplication.application_id == application_id)
+        .first()
     )
 
+    if application is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Loan application not found"
+        )
 
-# DELETE - Delete an application
+    update_data = application_data.model_dump(
+        exclude_unset=True
+    )
+
+    if not update_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one field must be provided"
+        )
+
+    if any(value is None for value in update_data.values()):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Fields cannot be null"
+        )
+
+    try:
+        for field, value in update_data.items():
+            setattr(application, field, value)
+
+        db.commit()
+        db.refresh(application)
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update loan application"
+        )
+
+    return application
+
+
+
+# DELETE - Delete loan application
 @router.delete(
     "/{application_id}",
     status_code=status.HTTP_204_NO_CONTENT
 )
-def delete_application(application_id: int):
-
-    for index, application in enumerate(loan_applications):
-
-        if application["application_id"] == application_id:
-
-            loan_applications.pop(index)
-
-            return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-    raise HTTPException(
-        status_code=404,
-        detail=f"Loan application with ID {application_id} not found"
+def delete_application(
+    application_id: int,
+    db: Session = Depends(get_db)
+):
+    application = (
+        db.query(LoanApplication)
+        .filter(
+            LoanApplication.application_id == application_id
+        )
+        .first()
     )
 
+    if application is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Loan application not found"
+        )
+
+    try:
+        db.delete(application)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete loan application"
+        )
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

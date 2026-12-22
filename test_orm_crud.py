@@ -2,20 +2,23 @@
 from database import SessionLocal
 from models import Applicant, LoanApplication
 
+
 db = SessionLocal()
 
 try:
+    # Begin a transaction
+    # All test records will be rolled back.
+
     # 1. Create an applicant
     applicant = Applicant(
-        name="Rahul Sharma",
+        name="Test Applicant",
         age=28,
         phone="9876543210",
         monthly_income=50000
     )
 
     db.add(applicant)
-    db.commit()
-    db.refresh(applicant)
+    db.flush()
 
     print("Applicant created successfully!")
     print("Applicant ID:", applicant.id)
@@ -30,8 +33,7 @@ try:
     )
 
     db.add(loan)
-    db.commit()
-    db.refresh(loan)
+    db.flush()
 
     print("\nLoan application created successfully!")
     print("Application ID:", loan.application_id)
@@ -53,6 +55,10 @@ try:
     print("\nRetrieved Loan:")
     print("Loan Amount:", saved_loan.loan_amount)
     print("Status:", saved_loan.status)
+
+    # Roll back test records
+    db.rollback()
+    print("\nTest transaction rolled back successfully!")
 
 except Exception as error:
     db.rollback()
